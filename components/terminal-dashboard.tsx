@@ -251,15 +251,11 @@ export function TerminalDashboard() {
     setSortAnnouncement(`Sorted by ${label}, ${nextDir}, ${sortedTokens.length} tokens`);
   }
 
-  function SortHeader({
-    columnKey,
-    label,
-    align = "right",
-  }: {
-    columnKey: SortKey;
-    label: string;
-    align?: "left" | "right";
-  }) {
+  function renderSortHeader(
+    columnKey: SortKey,
+    label: string,
+    align: "left" | "right" = "right"
+  ) {
     const isSorted = sortKey === columnKey;
     return (
       <th
@@ -496,17 +492,17 @@ export function TerminalDashboard() {
                     >
                       Token / Mint
                     </th>
-                    <SortHeader columnKey="marketCap" label="Market Cap" />
-                    <SortHeader columnKey="liquidityUsd" label="Liquidity" />
-                    <SortHeader columnKey="volume24h" label="24h Vol" />
-                    <SortHeader columnKey="priceChange5m" label="5m %" />
+                    {renderSortHeader("marketCap", "Market Cap")}
+                    {renderSortHeader("liquidityUsd", "Liquidity")}
+                    {renderSortHeader("volume24h", "24h Vol")}
+                    {renderSortHeader("priceChange5m", "5m %")}
                     <th
                       scope="col"
                       className="px-3 py-3 text-xs font-semibold uppercase tracking-wider text-zinc-400"
                     >
                       Safety (RugCheck)
                     </th>
-                    <SortHeader columnKey="pairCreatedAt" label="Age" />
+                    {renderSortHeader("pairCreatedAt", "Age")}
                     <th
                       scope="col"
                       className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-zinc-400"
