@@ -6,9 +6,11 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "telegram:webhook": "node scripts/set-telegram-webhook.mjs"
   },
   "dependencies": {
+    "@next/env": "16.5.3",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^0.508.0",
     "mysql2": "^3.14.1",

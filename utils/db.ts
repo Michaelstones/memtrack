@@ -97,6 +97,16 @@ export async function ensureMysqlSchema(): Promise<void> {
           updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
       `)
+      .then(() =>
+        pool.query(`
+          CREATE TABLE IF NOT EXISTS telegram_subscribers (
+            chat_id VARCHAR(32) PRIMARY KEY,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        `)
+      )
       .then(() => undefined)
       .catch((err) => {
         globalForDb.__memtrackSchemaReady = undefined;

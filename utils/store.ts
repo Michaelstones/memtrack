@@ -4,13 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import type { RiskLevel, Token } from "../type/token.type";
 import { ensureMysqlSchema, getDb, isMysqlConfigured } from "./db";
-import { memeTokens } from "./schema";
+import { memeTokens, telegramSubscribers } from "./schema";
 
 const LOCAL_DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), "memtrack-data")
   : path.join(process.cwd(), ".data");
 const LOCAL_DATA_FILE = path.join(LOCAL_DATA_DIR, "tokens.json");
 const MAX_LOCAL_TOKENS = 250;
+const LOCAL_SUBSCRIBERS_FILE = path.join(LOCAL_DATA_DIR, "telegram-subscribers.json");
 
 export type UpsertTokenInput = Omit<Token, "id" | "alertsSent" | "createdAt" | "updatedAt"> & {
   alertsSentDelta?: number;
@@ -22,6 +23,11 @@ export interface TokenListQuery {
   maxMarketCap?: number;
   minLiquidity?: number;
   risk?: RiskLevel | "all";
+}
+
+interface LocalTelegramSubscriber {
+  chatId: string;
+  isActive: boolean;
 }
 
 function normalizeRiskLevel(value: string): RiskLevel {
@@ -299,4 +305,92 @@ export async function upsertTokens(inputs: UpsertTokenInput[]): Promise<{
   await writeLocalTokens(merged);
 
   return { storage: "local", inserted, updated };
+}
+
+async function readLocalTelegramSubscribers(): Promise<LocalTelegramSubscriber[]> {
+  let raw: string;
+  try {
+    raw = await readFile(LOCAL_SUBSCRIBERS_FILE, "utf8");
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return [];
+    }
+    throw error;
+  }
+
+  const parsed: unknown = JSON.parse(raw);
+  if (
+    !Array.isArray(parsed) ||
+    parsed.some(
+      (row) =>
+        typeof row !== "object" ||
+        row === null ||
+        typeof row.chatId !== "string" ||
+        typeof row.isActive !== "boolean"
+    )
+  ) {
+    throw new Error("Local Telegram subscriber store has an invalid format");
+  }
+  return parsed as LocalTelegramSubscriber[];
+}
+
+async function writeLocalTelegramSubscribers(
+  subscribers: LocalTelegramSubscriber[],
+): Promise<void> {
+  await mkdir(LOCAL_DATA_DIR, { recursive: true });
+  await writeFile(
+    LOCAL_SUBSCRIBERS_FILE,
+    JSON.stringify(subscribers, null, 2),
+    "utf8",
+  );
+}
+
+export async function setTelegramSubscription(
+  chatId: string,
+  isActive: boolean,
+): Promise<void> {
+  if (!isMysqlConfigured() && process.env.NODE_ENV === "production") {
+    throw new Error("DATABASE_URL is required for Telegram subscriptions in production");
+  }
+
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    await db
+      .insert(telegramSubscribers)
+      .values({ chatId, isActive })
+      .onDuplicateKeyUpdate({ set: { isActive } });
+    return;
+  }
+
+  const subscribers = await readLocalTelegramSubscribers();
+  const existing = subscribers.find((subscriber) => subscriber.chatId === chatId);
+  if (existing) {
+    existing.isActive = isActive;
+  } else {
+    subscribers.push({ chatId, isActive });
+  }
+  await writeLocalTelegramSubscribers(subscribers);
+}
+
+export async function getTelegramSubscriberChatIds(): Promise<string[]> {
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    const rows = await db
+      .select({ chatId: telegramSubscribers.chatId })
+      .from(telegramSubscribers)
+      .where(eq(telegramSubscribers.isActive, true));
+    return rows.map((row) => row.chatId);
+  }
+
+  const subscribers = await readLocalTelegramSubscribers();
+  return subscribers
+    .filter((subscriber) => subscriber.isActive)
+    .map((subscriber) => subscriber.chatId);
 }

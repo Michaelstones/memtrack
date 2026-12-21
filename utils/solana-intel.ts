@@ -1,6 +1,10 @@
 import type { RiskLevel } from "../type/token.type";
 import { getQuickTradeLinks } from "./referrals";
-import type { UpsertTokenInput } from "./store";
+import {
+  getTelegramSubscriberChatIds,
+  type UpsertTokenInput,
+} from "./store";
+import { sendTelegramMessage } from "./telegram";
 
 export const PUMP_FUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 export const PUMP_SWAP_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
@@ -486,18 +490,14 @@ function escapeHtml(value: string): string {
 }
 
 export function isTelegramConfigured(): boolean {
-  return Boolean(
-    process.env.TELEGRAM_BOT_TOKEN?.trim() &&
-      process.env.TELEGRAM_CHAT_ID?.trim()
-  );
+  return Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim());
 }
 
 export async function sendTelegramTokenAlert(
   token: UpsertTokenInput
 ): Promise<boolean> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
-  if (!botToken || !chatId) return false;
+  if (!botToken) return false;
 
   const riskBadge =
     token.riskLevel === "low"
@@ -542,28 +542,22 @@ export async function sendTelegramTokenAlert(
     `🔗 ${linkRow}`,
   ].join("\n");
 
-  try {
-    const res = await fetch(
-      `https://api.telegram.org/bot${botToken}/sendMessage`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
-        }),
-        signal: AbortSignal.timeout(5000),
-      }
-    );
-    if (!res.ok) {
-      console.error("Telegram API error:", res.status, await res.text());
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error("Failed to send Telegram alert:", err);
-    return false;
+  const recipients = new Set(await getTelegramSubscriberChatIds());
+  const adminChatId = process.env.TELEGRAM_CHAT_ID?.trim();
+  if (adminChatId) recipients.add(adminChatId);
+  if (recipients.size === 0) return false;
+
+  const deliveries = await Promise.allSettled(
+    Array.from(recipients, (chatId) =>
+      sendTelegramMessage(chatId, text, "HTML"),
+    ),
+  );
+  const sentCount = deliveries.filter(
+    (delivery) => delivery.status === "fulfilled",
+  ).length;
+  const failedCount = deliveries.length - sentCount;
+  if (failedCount > 0) {
+    console.error(`Telegram alert failed for ${failedCount} recipient(s)`);
   }
+  return sentCount > 0;
 }

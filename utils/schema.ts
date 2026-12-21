@@ -6,6 +6,7 @@ import {
   int,
   json,
   timestamp,
+  boolean,
 } from "drizzle-orm/mysql-core";
 
 export const memeTokens = mysqlTable("meme_tokens", {
@@ -30,6 +31,13 @@ export const memeTokens = mysqlTable("meme_tokens", {
   riskFlags: json("risk_flags").$type<string[]>().notNull(),
   source: varchar("source", { length: 16 }).notNull().default("sync"),
   alertsSent: int("alerts_sent").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+});
+
+export const telegramSubscribers = mysqlTable("telegram_subscribers", {
+  chatId: varchar("chat_id", { length: 32 }).primaryKey(),
+  isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
 });

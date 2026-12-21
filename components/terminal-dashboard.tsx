@@ -13,6 +13,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Star,
+  Send,
   Webhook,
 } from "lucide-react";
 import {
@@ -22,6 +24,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type {
   RecentTokensResponse,
@@ -39,6 +42,69 @@ type SortKey =
   | "volume24h"
   | "priceChange5m";
 type SortDir = "ascending" | "descending";
+
+const WATCHLIST_STORAGE_KEY = "memtrack.watchlist.v1";
+const MAX_WATCHLIST_SIZE = 200;
+const WATCHLIST_CHANGE_EVENT = "memtrack:watchlist-change";
+const WATCHLIST_READ_ERROR = "memtrack:watchlist-read-error";
+
+function subscribeToWatchlist(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(WATCHLIST_CHANGE_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(WATCHLIST_CHANGE_EVENT, onChange);
+  };
+}
+
+function getWatchlistSnapshot(): string {
+  try {
+    return window.localStorage.getItem(WATCHLIST_STORAGE_KEY) ?? "[]";
+  } catch {
+    return WATCHLIST_READ_ERROR;
+  }
+}
+
+function getServerWatchlistSnapshot(): string {
+  return "[]";
+}
+
+function parseWatchlistSnapshot(snapshot: string): {
+  addresses: Set<string>;
+  error: string | null;
+} {
+  if (snapshot === WATCHLIST_READ_ERROR) {
+    return {
+      addresses: new Set(),
+      error: "Saved watchlist could not be read in this browser.",
+    };
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(snapshot);
+    if (
+      !Array.isArray(parsed) ||
+      parsed.some(
+        (address) =>
+          typeof address !== "string" ||
+          address.length === 0 ||
+          address.length > 64,
+      )
+    ) {
+      throw new Error("Saved watchlist has an invalid format");
+    }
+    return {
+      addresses: new Set(parsed.slice(0, MAX_WATCHLIST_SIZE)),
+      error: null,
+    };
+  } catch (err) {
+    console.error("Could not parse saved watchlist:", err);
+    return {
+      addresses: new Set(),
+      error: "Saved watchlist could not be loaded in this browser.",
+    };
+  }
+}
 
 function formatUsd(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "$0";
@@ -130,6 +196,10 @@ export function TerminalDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showWatchlist, setShowWatchlist] = useState(false);
+  const [watchlistActionError, setWatchlistActionError] = useState<
+    string | null
+  >(null);
 
   const [search, setSearch] = useState("");
   const [maxMc, setMaxMc] = useState<string>("0");
@@ -141,14 +211,31 @@ export function TerminalDashboard() {
   const [sortAnnouncement, setSortAnnouncement] = useState("");
 
   const autoSyncedOnce = useRef(false);
+  const telegramBotUrl =
+    process.env.NEXT_PUBLIC_TELEGRAM_BOT_URL?.trim() ||
+    "https://t.me/MeMeAltBot";
+  const watchlistSnapshot = useSyncExternalStore(
+    subscribeToWatchlist,
+    getWatchlistSnapshot,
+    getServerWatchlistSnapshot,
+  );
+  const { addresses: watchlist, error: watchlistLoadError } = useMemo(
+    () => parseWatchlistSnapshot(watchlistSnapshot),
+    [watchlistSnapshot],
+  );
+  const watchlistError = watchlistActionError ?? watchlistLoadError;
 
   const fetchTokens = useCallback(async () => {
     try {
-      const params = new URLSearchParams({ limit: "60" });
-      if (search.trim()) params.set("search", search.trim());
-      if (maxMc !== "0") params.set("maxMc", maxMc);
-      if (minLiq !== "0") params.set("minLiq", minLiq);
-      if (riskFilter !== "all") params.set("risk", riskFilter);
+      const params = new URLSearchParams({
+        limit: showWatchlist ? "200" : "60",
+      });
+      if (!showWatchlist) {
+        if (search.trim()) params.set("search", search.trim());
+        if (maxMc !== "0") params.set("maxMc", maxMc);
+        if (minLiq !== "0") params.set("minLiq", minLiq);
+        if (riskFilter !== "all") params.set("risk", riskFilter);
+      }
 
       const res = await fetch(`/api/recent?${params.toString()}`, {
         cache: "no-store",
@@ -175,7 +262,7 @@ export function TerminalDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [search, maxMc, minLiq, riskFilter]);
+  }, [search, maxMc, minLiq, riskFilter, showWatchlist]);
 
   const handleSyncLive = useCallback(async () => {
     setSyncing(true);
@@ -262,6 +349,14 @@ export function TerminalDashboard() {
     });
   }, [tokens, sortKey, sortDir]);
 
+  const visibleTokens = useMemo(
+    () =>
+      showWatchlist
+        ? sortedTokens.filter((token) => watchlist.has(token.address))
+        : sortedTokens,
+    [sortedTokens, showWatchlist, watchlist],
+  );
+
   const stats = useMemo(() => {
     const lowRiskCount = tokens.filter((t) => t.riskLevel === "low").length;
     const totalVol = tokens.reduce((acc, t) => acc + (t.volume24h || 0), 0);
@@ -281,8 +376,50 @@ export function TerminalDashboard() {
     setSortKey(nextKey);
     setSortDir(nextDir);
     setSortAnnouncement(
-      `Sorted by ${label}, ${nextDir}, ${sortedTokens.length} tokens`,
+      `Sorted by ${label}, ${nextDir}, ${visibleTokens.length} tokens`,
     );
+  }
+
+  function toggleWatchlist(address: string) {
+    const next = new Set(watchlist);
+    if (next.has(address)) {
+      next.delete(address);
+    } else {
+      if (next.size >= MAX_WATCHLIST_SIZE) {
+        setWatchlistActionError(
+          `Watchlist is limited to ${MAX_WATCHLIST_SIZE} tokens.`,
+        );
+        return;
+      }
+      next.add(address);
+    }
+
+    try {
+      window.localStorage.setItem(
+        WATCHLIST_STORAGE_KEY,
+        JSON.stringify(Array.from(next)),
+      );
+      setWatchlistActionError(null);
+      window.dispatchEvent(new Event(WATCHLIST_CHANGE_EVENT));
+    } catch (err) {
+      console.error("Could not save watchlist:", err);
+      setWatchlistActionError(
+        "Watchlist could not be saved in this browser. Check storage settings and try again.",
+      );
+    }
+  }
+
+  function clearWatchlist() {
+    try {
+      window.localStorage.removeItem(WATCHLIST_STORAGE_KEY);
+      setWatchlistActionError(null);
+      window.dispatchEvent(new Event(WATCHLIST_CHANGE_EVENT));
+    } catch (err) {
+      console.error("Could not clear saved watchlist:", err);
+      setWatchlistActionError(
+        "Could not clear the saved watchlist in this browser.",
+      );
+    }
   }
 
   function renderSortHeader(
@@ -346,6 +483,18 @@ export function TerminalDashboard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {telegramBotUrl?.startsWith("https://t.me/") && (
+              <a
+                href={telegramBotUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/20"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                MemeCoinWatcher on Telegram
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            )}
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300">
               <Database
                 className="h-3.5 w-3.5 text-sky-400"
@@ -436,6 +585,38 @@ export function TerminalDashboard() {
           </div>
         </section>
 
+        <section className="mb-5 flex flex-col gap-4 rounded-xl border border-emerald-500/20 bg-gradient-to-r from-emerald-500/10 via-zinc-900/80 to-sky-500/10 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-300">
+              Free launch radar
+            </p>
+            <h2 className="mt-1 text-base font-semibold text-white">
+              Save tokens to your watchlist and come back to the signals that matter.
+            </h2>
+            <p className="mt-1 text-xs text-zinc-400">
+              Your list stays in this browser (up to 200 tokens). Start the bot
+              and send /start for free launch alerts. Planned Premium: $5/month
+              for custom alerts and wallet/deployer monitoring; subscriptions
+              are not available yet.
+            </p>
+          </div>
+          {telegramBotUrl?.startsWith("https://t.me/") ? (
+            <a
+              href={telegramBotUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-400 px-4 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-300"
+            >
+              Start free Telegram alerts
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          ) : (
+            <span className="shrink-0 text-xs text-zinc-500">
+              Telegram invite link coming soon
+            </span>
+          )}
+        </section>
+
         {/* Pipeline Status & Filters */}
         <section className="mb-5 flex flex-col gap-3 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="relative flex-1">
@@ -454,6 +635,36 @@ export function TerminalDashboard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="group"
+              aria-label="Token list view"
+              className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={!showWatchlist}
+                onClick={() => setShowWatchlist(false)}
+                className={`min-h-8 rounded-md px-2.5 text-xs font-medium transition ${
+                  !showWatchlist
+                    ? "bg-zinc-800 text-white"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                All tokens
+              </button>
+              <button
+                type="button"
+                aria-pressed={showWatchlist}
+                onClick={() => setShowWatchlist(true)}
+                className={`min-h-8 rounded-md px-2.5 text-xs font-medium transition ${
+                  showWatchlist
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                Watchlist ({watchlist.size})
+              </button>
+            </div>
             <label className="flex items-center gap-1.5 text-xs text-zinc-400">
               <span>Max MC</span>
               <select
@@ -514,6 +725,27 @@ export function TerminalDashboard() {
           </div>
         )}
 
+        {watchlistError && (
+          <div
+            role="alert"
+            className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+          >
+            {watchlistError}
+          </div>
+        )}
+
+        {showWatchlist && (watchlist.size > 0 || watchlistLoadError) && (
+          <div className="mb-3 flex justify-end">
+            <button
+              type="button"
+              onClick={clearWatchlist}
+              className="rounded-md px-2.5 py-1.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
+            >
+              Clear watchlist
+            </button>
+          </div>
+        )}
+
         {/* Accessible Sortable Data Table */}
         <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/50 shadow-xl">
           <div role="status" className="sr-only">
@@ -529,18 +761,25 @@ export function TerminalDashboard() {
                 />
               ))}
             </div>
-          ) : sortedTokens.length === 0 ? (
+          ) : visibleTokens.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
               <Sparkles
                 className="mb-3 h-8 w-8 text-emerald-400"
                 aria-hidden="true"
               />
               <p className="text-base font-medium text-zinc-200">
-                No tokens match the current filters
+                {showWatchlist
+                  ? watchlist.size === 0
+                    ? "Your watchlist is empty"
+                    : "No saved tokens are in the current data set"
+                  : "No tokens match the current filters"}
               </p>
               <p className="mt-1 text-sm text-zinc-400">
-                Click &ldquo;Sync Live Tokens&rdquo; to pull active Solana pairs
-                or loosen your filters.
+                {showWatchlist
+                  ? watchlist.size === 0
+                    ? "Star tokens to keep them handy in this browser."
+                    : "The saved addresses may be outside the latest 200 stored tokens. Clear the watchlist or return to all tokens."
+                  : "Click “Sync Live Tokens” to pull active Solana pairs or loosen your filters."}
               </p>
             </div>
           ) : (
@@ -583,11 +822,12 @@ export function TerminalDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/80 text-sm">
-                  {sortedTokens.map((token) => {
+                  {visibleTokens.map((token) => {
                     const links = getQuickTradeLinks(
                       token.address,
                       token.dexscreenerUrl,
                     );
+                    const isWatched = watchlist.has(token.address);
                     const createdIso = token.pairCreatedAt
                       ? new Date(token.pairCreatedAt).toISOString()
                       : token.createdAt;
@@ -629,6 +869,31 @@ export function TerminalDashboard() {
                                   value={token.address}
                                   label={token.symbol}
                                 />
+                                <button
+                                  type="button"
+                                  onClick={() => toggleWatchlist(token.address)}
+                                  aria-label={
+                                    isWatched
+                                      ? `Remove ${token.symbol} from watchlist`
+                                      : `Add ${token.symbol} to watchlist`
+                                  }
+                                  aria-pressed={isWatched}
+                                  title={
+                                    isWatched
+                                      ? "Remove from watchlist"
+                                      : "Save to watchlist"
+                                  }
+                                  className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-md border border-zinc-700/80 bg-zinc-800/80 p-1 text-zinc-400 transition hover:border-amber-400/60 hover:text-amber-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+                                >
+                                  <Star
+                                    className={`h-3.5 w-3.5 ${
+                                      isWatched
+                                        ? "fill-amber-300 text-amber-300"
+                                        : ""
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                </button>
                                 <span className="text-[11px] uppercase text-zinc-500">
                                   {token.dexId}
                                 </span>
@@ -765,8 +1030,15 @@ export function TerminalDashboard() {
                 >
                   {meta.telegramConfigured
                     ? "Active"
-                    : "Optional (set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID)"}
+                    : "Not configured (set TELEGRAM_BOT_TOKEN)"}
                 </span>
+              </p>
+              <p className="mt-1">
+                Users subscribe with /start. Set Telegram&apos;s webhook to{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">
+                  /api/telegram
+                </code>
+                ; this secret is separate from Helius.
               </p>
               {process.env.NODE_ENV !== "production" && (
                 <>
