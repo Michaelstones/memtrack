@@ -16,22 +16,35 @@ export function getPool(): Pool | null {
   if (!url) return null;
 
   if (!globalForDb.__memtrackPool) {
+    const sslSetting = process.env.DB_SSL?.trim().toLowerCase();
+    const sslCa = process.env.DB_SSL_CA?.replace(/\\n/g, "\n").trim();
+    const serverPublicKey = process.env.DB_SERVER_PUBLIC_KEY?.replace(
+      /\\n/g,
+      "\n"
+    ).trim();
     const needsSsl =
-      url.includes("ssl=") ||
-      url.includes("psdb.cloud") ||
-      url.includes("aivencloud.com") ||
-      url.includes("tidbcloud.com");
-
-    const rejectUnauthorized =
-      process.env.DB_SSL_REJECT_UNAUTHORIZED === "true"
-        ? true
-        : !url.includes("aivencloud.com");
+      sslSetting === "true" ||
+      (sslSetting !== "false" &&
+        (Boolean(sslCa) ||
+          url.includes("ssl=") ||
+          url.includes("psdb.cloud") ||
+          url.includes("aivencloud.com") ||
+          url.includes("tidbcloud.com")));
 
     globalForDb.__memtrackPool = mysql.createPool({
       uri: url,
       waitForConnections: true,
       connectionLimit: 10,
-      ...(needsSsl ? { ssl: { rejectUnauthorized } } : {}),
+      ...(needsSsl
+        ? {
+            ssl: {
+              rejectUnauthorized:
+                process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false",
+              ...(sslCa ? { ca: sslCa } : {}),
+            },
+          }
+        : {}),
+      ...(serverPublicKey ? { serverPublicKey } : {}),
     });
   }
 
