@@ -1,0 +1,15 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Temporary DB URI check",
+			"type": "shell",
+			"command": "node",
+			"args": [
+				"-e",
+				"require('@next/env').loadEnvConfig(process.cwd()); const mysql=require('mysql2/promise'); (async()=>{const url=process.env.DATABASE_URL?.trim(); if(!url){console.log('DATABASE_URL missing'); process.exitCode=2; return;} const needsSsl=url.includes('ssl=')||url.includes('psdb.cloud')||url.includes('aivencloud.com')||url.includes('tidbcloud.com'); const rejectUnauthorized=process.env.DB_SSL_REJECT_UNAUTHORIZED==='true'?true:!url.includes('aivencloud.com'); const pool=mysql.createPool({uri:url,waitForConnections:true,connectionLimit:1,...(needsSsl?{ssl:{rejectUnauthorized}}:{})}); try{await pool.query('SELECT 1'); console.log('Database connection and SELECT 1 succeeded.');}finally{await pool.end();}})().catch(e=>{console.log('Database check failed:',e.code||e.name||'connection error');process.exitCode=1;});"
+			],
+			"isBackground": false
+		}
+	]
+}

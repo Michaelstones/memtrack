@@ -1,158 +1,179 @@
-import { NextRequest, NextResponse } from "next/server";
-import axios from "axios";
-import { v4 as uuidv4 } from "uuid";
-import { db } from "../../../../utils/db";
-import { memeTokens } from "../../../../utils/schema";
+import { after, NextRequest, NextResponse } from "next/server";
+import {
+  buildTokenInput,
+  evaluateAlertEligibility,
+  extractHeliusCandidates,
+  fetchBestSolanaPairs,
+  sendTelegramTokenAlert,
+  type HeliusWebhookEvent,
+} from "../../../../utils/solana-intel";
+import {
+  getTokensByAddresses,
+  upsertTokens,
+  type UpsertTokenInput,
+} from "../../../../utils/store";
 
-// Validate environment variables
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
-if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
-  console.error("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID");
-  throw new Error("Environment variables not configured");
+function isAuthorized(req: NextRequest): boolean {
+  const expected = process.env.HELIUS_WEBHOOK_SECRET?.trim();
+  if (!expected) return process.env.NODE_ENV !== "production";
+
+  const authHeader = req.headers.get("authorization")?.trim() ?? "";
+  return authHeader === expected || authHeader === `Bearer ${expected}`;
 }
 
-const PUMP_FUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
-// Reusable function to send Telegram messages
-async function sendTelegramMessage(message: string): Promise<void> {
-  try {
-    await axios.post(
-      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
-      {
-        chat_id: TELEGRAM_CHAT_ID,
-        text: message,
-        parse_mode: "Markdown",
+async function processMints(
+  candidates: Map<string, number>,
+  allowAlert: boolean
+): Promise<{
+  storage: "mysql" | "local";
+  matched: number;
+  inserted: number;
+  updated: number;
+  alertsSent: number;
+  pendingMints: string[];
+}> {
+  const mintList = Array.from(candidates.keys());
+  const pairsByMint = await fetchBestSolanaPairs(mintList);
+  const existingMap = await getTokensByAddresses(mintList);
+
+  const built = await Promise.all(
+    mintList.map((mint) =>
+      buildTokenInput(
+        mint,
+        pairsByMint.get(mint),
+        "webhook",
+        candidates.get(mint)
+      )
+    )
+  );
+
+  const toUpsert = built.filter((t): t is UpsertTokenInput => Boolean(t));
+  const { storage, inserted, updated } = await upsertTokens(toUpsert);
+
+  let alertsSent = 0;
+  const pendingMints: string[] = [];
+
+  for (const token of toUpsert) {
+    const existing = existingMap.get(token.address);
+    const alreadyAlerted = (existing?.alertsSent ?? 0) > 0;
+    if (alreadyAlerted) continue;
+
+    const check = evaluateAlertEligibility(token);
+    if (!check.eligible) {
+      // If pool wasn't indexed yet on DEXScreener, mark for deferred retry
+      if (token.priceUsd <= 0 || token.marketCap <= 0) {
+        pendingMints.push(token.address);
       }
-    );
-  } catch (err) {
-    console.error("Failed to send Telegram message:", err);
-    throw new Error("Telegram notification failed");
+      continue;
+    }
+
+    if (allowAlert) {
+      const sent = await sendTelegramTokenAlert(token);
+      if (sent) {
+        alertsSent += 1;
+        await upsertTokens([{ ...token, alertsSentDelta: 1 }]);
+      }
+    }
   }
-}
 
-// Reusable function for failure reporting
-async function notifyFailure(mint: string, reason: string): Promise<void> {
-  const message = `⚠️ *Meme Coin Detection Failed*\n\n❌ Mint: \`${mint}\`\n💬 Reason: ${reason}`;
-  await sendTelegramMessage(message);
-}
-
-// Function to calculate time ago
-function timeAgo(timestamp: number): string {
-  const now = Date.now();
-  // Convert seconds to milliseconds if timestamp is in seconds
-  const ts = timestamp < 1e12 ? timestamp * 1000 : timestamp;
-  const diffInSeconds = Math.floor((now - ts) / 1000);
-  if (diffInSeconds < 0) return "Just now";
-
-  const diffInMinutes = Math.floor(diffInSeconds / 60);
-  const diffInHours = Math.floor(diffInMinutes / 60);
-  const diffInDays = Math.floor(diffInHours / 24);
-  const diffInMonths = Math.floor(diffInDays / 30);
-  const diffInYears = Math.floor(diffInDays / 365);
-
-  if (diffInSeconds < 60) {
-    return `${diffInSeconds} second${diffInSeconds === 1 ? "" : "s"} ago`;
-  } else if (diffInMinutes < 60) {
-    return `${diffInMinutes} minute${diffInMinutes === 1 ? "" : "s"} ago`;
-  } else if (diffInHours < 24) {
-    return `${diffInHours} hour${diffInHours === 1 ? "" : "s"} ago`;
-  } else if (diffInDays < 30) {
-    return `${diffInDays} day${diffInDays === 1 ? "" : "s"} ago`;
-  } else if (diffInMonths < 12) {
-    return `${diffInMonths} month${diffInMonths === 1 ? "" : "s"} ago`;
-  } else {
-    return `${diffInYears} year${diffInYears === 1 ? "" : "s"} ago`;
-  }
+  return {
+    storage,
+    matched: toUpsert.length,
+    inserted: inserted.length,
+    updated: updated.length,
+    alertsSent,
+    pendingMints,
+  };
 }
 
 export async function POST(req: NextRequest) {
+  if (!isAuthorized(req)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let body: unknown;
   try {
-    const body = await req.json();
-    const events = Array.isArray(body) ? body : [];
-    // console.log("Received events:", events);
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+  }
 
-    for (const event of events) {
-      // Verify event type
-      // if (event.type !== "TOKEN_MINT") {
-      //   console.log(`Skipping event: Type=${event.type}, expected TOKEN_MINT`);
-      //   notifyFailure("mint", `Processing error: ${"message"}`);
-      //   continue;
-      // }
-      // Extract mint and program ID from Helius webhook structure
-      const mint = event?.accountData?.[0]?.mint;
-      const programIds = event?.transaction?.meta?.programIds || [];
-      // console.log(mint, programIds);
+  const events: HeliusWebhookEvent[] = Array.isArray(body)
+    ? body
+    : body && typeof body === "object"
+      ? [body as HeliusWebhookEvent]
+      : [];
 
-      if (!mint || !programIds.includes(PUMP_FUN_PROGRAM_ID)) {
-        console.log(`Skipping event: Mint=${mint}, ProgramID not pump.fun`);
-        notifyFailure(mint, `Processing error: ${"message"}`);
-        continue;
-      }
+  if (events.length === 0) {
+    return NextResponse.json({ ok: true, processed: 0, matched: 0, inserted: 0 });
+  }
 
-      try {
-        // Fetch token data from DEXScreener
-        const { data } = await axios.get(
-          `https://api.dexscreener.com/latest/dex/tokens/${mint}`
-        );
-
-        notifyFailure(data, "No token data found from DEXScreener");
-        const tokenData = data?.pairs?.[0];
-        if (!tokenData) {
-          await notifyFailure(mint, "No token data found from DEXScreener");
-          continue;
-        }
-
-        const marketCap = tokenData.marketCap ?? 0;
-        const priceUsd = parseFloat(tokenData.priceUsd ?? "0");
-        const launchedAgo = timeAgo(Number(tokenData.pairCreatedAt));
-
-        // Memecoin criteria: low market cap and price
-        if (marketCap < 50000 && priceUsd < 0.01) {
-          const tokenInfo = {
-            id: uuidv4(),
-            name: tokenData.baseToken.name,
-            symbol: tokenData.baseToken.symbol,
-            address: tokenData.baseToken.address,
-            marketCap,
-            launchedAgo,
-            birdeyeUrl: tokenData.url,
-          };
-
-          // Save to database with error handling
-          try {
-            await db.insert(memeTokens).values(tokenInfo);
-            console.log(`Saved token ${tokenInfo.name} to database`);
-          } catch (dbError) {
-            console.error("Database error:", dbError);
-            await notifyFailure(mint, "Failed to save to database");
-            continue;
-          }
-
-          // Notify via Telegram
-          const message = `🚨 *New Meme Coin Detected!*\n\n🪙 Token: ${
-            tokenInfo.name
-          } (${
-            tokenInfo.symbol
-          })\n💰 Market Cap: $${marketCap.toLocaleString()}\n💵 Price: $${priceUsd.toFixed(
-            6
-          )}\n⏰ Launched: ${launchedAgo}\n🔗 [View on DEXScreener](${
-            tokenData.url
-          })`;
-          await sendTelegramMessage(message);
-        }
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Unknown error";
-        await notifyFailure(mint, `Processing error: ${message}`);
+  const candidates = new Map<string, number>();
+  for (const event of events) {
+    for (const { mint, timestampMs } of extractHeliusCandidates(event, true)) {
+      if (!candidates.has(mint)) {
+        candidates.set(mint, timestampMs);
       }
     }
+  }
 
-    return NextResponse.json({ ok: true });
+  if (candidates.size === 0) {
+    return NextResponse.json({
+      ok: true,
+      processed: events.length,
+      matched: 0,
+      inserted: 0,
+      alertsSent: 0,
+    });
+  }
+
+  try {
+    const result = await processMints(candidates, true);
+
+    // For brand-new Pump.fun mints whose DEXScreener pool isn't live yet at T+0s,
+    // re-check after returning 200 OK so Helius never times out and alerts fire once ready.
+    if (result.pendingMints.length > 0) {
+      const pendingCandidates = new Map<string, number>(
+        result.pendingMints.map((m) => [m, candidates.get(m) ?? Date.now()])
+      );
+
+      after(async () => {
+        for (const delayMs of [10_000, 15_000]) {
+          if (pendingCandidates.size === 0) break;
+          await sleep(delayMs);
+          try {
+            const retry = await processMints(pendingCandidates, true);
+            const stillPending = new Set(retry.pendingMints);
+            for (const mint of Array.from(pendingCandidates.keys())) {
+              if (!stillPending.has(mint)) {
+                pendingCandidates.delete(mint);
+              }
+            }
+          } catch (retryErr) {
+            console.error("Deferred webhook enrichment error:", retryErr);
+          }
+        }
+      });
+    }
+
+    return NextResponse.json({
+      ok: true,
+      storage: result.storage,
+      processed: events.length,
+      matched: result.matched,
+      inserted: result.inserted,
+      updated: result.updated,
+      alertsSent: result.alertsSent,
+      deferredRetries: result.pendingMints.length,
+    });
   } catch (error) {
     console.error("Webhook handler error:", error);
     return NextResponse.json(
-      { error: "Internal server error" },
+      { error: "Failed to process webhook events" },
       { status: 500 }
     );
   }
