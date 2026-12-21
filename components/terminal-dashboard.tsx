@@ -15,13 +15,29 @@ import {
   Sparkles,
   Webhook,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { RecentTokensResponse, RiskLevel, Token } from "../type/token.type";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type {
+  RecentTokensResponse,
+  RiskLevel,
+  Token,
+} from "../type/token.type";
 import { getQuickTradeLinks } from "../utils/referrals";
 import { CopyAddressButton } from "./copy-address-button";
 import { Skeleton } from "./skeleton";
 
-type SortKey = "pairCreatedAt" | "marketCap" | "liquidityUsd" | "volume24h" | "priceChange5m";
+type SortKey =
+  | "pairCreatedAt"
+  | "marketCap"
+  | "liquidityUsd"
+  | "volume24h"
+  | "priceChange5m";
 type SortDir = "ascending" | "descending";
 
 function formatUsd(value: number): string {
@@ -45,7 +61,15 @@ function formatRelativeTime(timestampMs: number, nowMs: number): string {
   return `${diffDays}d ago`;
 }
 
-function RiskBadge({ level, score, flags }: { level: RiskLevel; score: number | null; flags: string[] }) {
+function RiskBadge({
+  level,
+  score,
+  flags,
+}: {
+  level: RiskLevel;
+  score: number | null;
+  flags: string[];
+}) {
   const styles: Record<RiskLevel, string> = {
     low: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
     medium: "border-amber-500/30 bg-amber-500/10 text-amber-300",
@@ -78,7 +102,10 @@ function RiskBadge({ level, score, flags }: { level: RiskLevel; score: number | 
         {score !== null && <span className="opacity-75">({score})</span>}
       </span>
       {flags.length > 0 && (
-        <span className="max-w-[190px] truncate text-[11px] text-zinc-400" title={flags.join(" · ")}>
+        <span
+          className="max-w-47.5 truncate text-[11px] text-zinc-400"
+          title={flags.join(" · ")}
+        >
           {flags.join(" · ")}
         </span>
       )}
@@ -126,7 +153,9 @@ export function TerminalDashboard() {
       const res = await fetch(`/api/recent?${params.toString()}`, {
         cache: "no-store",
       });
-      const data = (await res.json()) as RecentTokensResponse & { error?: string };
+      const data = (await res.json()) as RecentTokensResponse & {
+        error?: string;
+      };
       if (!res.ok) {
         throw new Error(data.error || `Request failed (${res.status})`);
       }
@@ -187,7 +216,7 @@ export function TerminalDashboard() {
             : data.telegramConfigured
               ? "Failed (check bot/chat)"
               : "Not configured"
-        }`
+        }`,
       );
       await fetchTokens();
     } catch (err) {
@@ -238,23 +267,28 @@ export function TerminalDashboard() {
     const totalVol = tokens.reduce((acc, t) => acc + (t.volume24h || 0), 0);
     const avgLiq =
       tokens.length > 0
-        ? tokens.reduce((acc, t) => acc + (t.liquidityUsd || 0), 0) / tokens.length
+        ? tokens.reduce((acc, t) => acc + (t.liquidityUsd || 0), 0) /
+          tokens.length
         : 0;
     return { lowRiskCount, totalVol, avgLiq };
   }, [tokens]);
 
   function toggleSort(nextKey: SortKey, label: string) {
     const nextDir: SortDir =
-      sortKey === nextKey && sortDir === "descending" ? "ascending" : "descending";
+      sortKey === nextKey && sortDir === "descending"
+        ? "ascending"
+        : "descending";
     setSortKey(nextKey);
     setSortDir(nextDir);
-    setSortAnnouncement(`Sorted by ${label}, ${nextDir}, ${sortedTokens.length} tokens`);
+    setSortAnnouncement(
+      `Sorted by ${label}, ${nextDir}, ${sortedTokens.length} tokens`,
+    );
   }
 
   function renderSortHeader(
     columnKey: SortKey,
     label: string,
-    align: "left" | "right" = "right"
+    align: "left" | "right" = "right",
   ) {
     const isSorted = sortKey === columnKey;
     return (
@@ -306,14 +340,20 @@ export function TerminalDashboard() {
               </span>
             </div>
             <p className="mt-1.5 text-sm text-zinc-400">
-              Deduplicated Pump.fun &amp; Solana token radar with RugCheck safety scoring and instant terminal execution links.
+              Deduplicated Pump.fun &amp; Solana token radar with RugCheck
+              safety scoring and instant terminal execution links.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300">
-              <Database className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-              {meta.storage === "mysql" ? "MySQL Connected" : "Local JSON Store"}
+              <Database
+                className="h-3.5 w-3.5 text-sky-400"
+                aria-hidden="true"
+              />
+              {meta.storage === "mysql"
+                ? "MySQL Connected"
+                : "Local JSON Store"}
             </span>
 
             <button
@@ -350,26 +390,49 @@ export function TerminalDashboard() {
         </header>
 
         {/* KPI Cards */}
-        <section aria-label="Market summary" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <section
+          aria-label="Market summary"
+          className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4"
+        >
           <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-4">
             <p className="text-xs font-medium text-zinc-400">Tracked Tokens</p>
-            <p className="mt-1 text-2xl font-bold text-white">{tokens.length}</p>
-            <p className="mt-0.5 text-xs text-zinc-500">{meta.total} total stored</p>
+            <p className="mt-1 text-2xl font-bold text-white">
+              {tokens.length}
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              {meta.total} total stored
+            </p>
           </div>
           <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-4">
-            <p className="text-xs font-medium text-zinc-400">Low-Risk Signals</p>
-            <p className="mt-1 text-2xl font-bold text-emerald-400">{stats.lowRiskCount}</p>
+            <p className="text-xs font-medium text-zinc-400">
+              Low-Risk Signals
+            </p>
+            <p className="mt-1 text-2xl font-bold text-emerald-400">
+              {stats.lowRiskCount}
+            </p>
             <p className="mt-0.5 text-xs text-zinc-500">Scored via RugCheck</p>
           </div>
           <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-4">
-            <p className="text-xs font-medium text-zinc-400">Avg Pool Liquidity</p>
-            <p className="mt-1 text-2xl font-bold text-white">{formatUsd(stats.avgLiq)}</p>
-            <p className="mt-0.5 text-xs text-zinc-500">Highest-liq Solana pair</p>
+            <p className="text-xs font-medium text-zinc-400">
+              Avg Pool Liquidity
+            </p>
+            <p className="mt-1 text-2xl font-bold text-white">
+              {formatUsd(stats.avgLiq)}
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Highest-liq Solana pair
+            </p>
           </div>
           <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-4">
-            <p className="text-xs font-medium text-zinc-400">Combined 24h Vol</p>
-            <p className="mt-1 text-2xl font-bold text-sky-400">{formatUsd(stats.totalVol)}</p>
-            <p className="mt-0.5 text-xs text-zinc-500">Across displayed tokens</p>
+            <p className="text-xs font-medium text-zinc-400">
+              Combined 24h Vol
+            </p>
+            <p className="mt-1 text-2xl font-bold text-sky-400">
+              {formatUsd(stats.totalVol)}
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Across displayed tokens
+            </p>
           </div>
         </section>
 
@@ -460,17 +523,24 @@ export function TerminalDashboard() {
           {loading ? (
             <div className="space-y-3 p-5">
               {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} className="h-14 w-full rounded-xl bg-zinc-800/80" />
+                <Skeleton
+                  key={i}
+                  className="h-14 w-full rounded-xl bg-zinc-800/80"
+                />
               ))}
             </div>
           ) : sortedTokens.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-              <Sparkles className="mb-3 h-8 w-8 text-emerald-400" aria-hidden="true" />
+              <Sparkles
+                className="mb-3 h-8 w-8 text-emerald-400"
+                aria-hidden="true"
+              />
               <p className="text-base font-medium text-zinc-200">
                 No tokens match the current filters
               </p>
               <p className="mt-1 text-sm text-zinc-400">
-                Click &ldquo;Sync Live Tokens&rdquo; to pull active Solana pairs or loosen your filters.
+                Click &ldquo;Sync Live Tokens&rdquo; to pull active Solana pairs
+                or loosen your filters.
               </p>
             </div>
           ) : (
@@ -482,7 +552,8 @@ export function TerminalDashboard() {
             >
               <table className="min-w-[940px] w-full border-collapse text-left">
                 <caption id={captionId} className="sr-only">
-                  Live Solana meme tokens with market cap, liquidity, RugCheck safety score, and quick trade links
+                  Live Solana meme tokens with market cap, liquidity, RugCheck
+                  safety score, and quick trade links
                 </caption>
                 <thead className="border-b border-zinc-800 bg-zinc-900/95">
                   <tr>
@@ -513,7 +584,10 @@ export function TerminalDashboard() {
                 </thead>
                 <tbody className="divide-y divide-zinc-800/80 text-sm">
                   {sortedTokens.map((token) => {
-                    const links = getQuickTradeLinks(token.address, token.dexscreenerUrl);
+                    const links = getQuickTradeLinks(
+                      token.address,
+                      token.dexscreenerUrl,
+                    );
                     const createdIso = token.pairCreatedAt
                       ? new Date(token.pairCreatedAt).toISOString()
                       : token.createdAt;
@@ -551,7 +625,10 @@ export function TerminalDashboard() {
                                 </span>
                               </div>
                               <div className="mt-1 flex items-center gap-2">
-                                <CopyAddressButton value={token.address} label={token.symbol} />
+                                <CopyAddressButton
+                                  value={token.address}
+                                  label={token.symbol}
+                                />
                                 <span className="text-[11px] uppercase text-zinc-500">
                                   {token.dexId}
                                 </span>
@@ -568,8 +645,11 @@ export function TerminalDashboard() {
                         </td>
 
                         <td className="whitespace-nowrap px-3 py-3.5 text-right font-mono text-zinc-200">
-                          {token.dexId === "pumpfun" && token.liquidityUsd === 0 ? (
-                            <span className="text-xs text-amber-300">Bonding</span>
+                          {token.dexId === "pumpfun" &&
+                          token.liquidityUsd === 0 ? (
+                            <span className="text-xs text-amber-300">
+                              Bonding
+                            </span>
                           ) : (
                             formatUsd(token.liquidityUsd)
                           )}
@@ -585,7 +665,9 @@ export function TerminalDashboard() {
                           ) : (
                             <span
                               className={
-                                token.priceChange5m >= 0 ? "text-emerald-400" : "text-rose-400"
+                                token.priceChange5m >= 0
+                                  ? "text-emerald-400"
+                                  : "text-rose-400"
                               }
                             >
                               {token.priceChange5m >= 0 ? "+" : ""}
@@ -623,7 +705,10 @@ export function TerminalDashboard() {
                                 }`}
                               >
                                 {link.label}
-                                <ExternalLink className="h-3 w-3 opacity-75" aria-hidden="true" />
+                                <ExternalLink
+                                  className="h-3 w-3 opacity-75"
+                                  aria-hidden="true"
+                                />
                               </a>
                             ))}
                           </div>
@@ -645,11 +730,22 @@ export function TerminalDashboard() {
           </summary>
           <div className="mt-3 grid gap-3 border-t border-zinc-800 pt-3 text-xs text-zinc-400 sm:grid-cols-3">
             <div>
-              <p className="font-semibold text-zinc-200">1. Helius Webhook Endpoint</p>
+              <p className="font-semibold text-zinc-200">
+                1. Helius Webhook Endpoint
+              </p>
               <p className="mt-1">
-                POST to <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">/api/webhook</code>.{" "}
-                Auth secret:{" "}
-                <span className={meta.webhookProtected ? "text-emerald-400" : "text-amber-300"}>
+                POST to{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">
+                  /api/webhook
+                </code>
+                . Auth secret:{" "}
+                <span
+                  className={
+                    meta.webhookProtected
+                      ? "text-emerald-400"
+                      : "text-amber-300"
+                  }
+                >
                   {meta.webhookProtected
                     ? "Configured"
                     : "Not configured (production requests rejected)"}
@@ -660,8 +756,16 @@ export function TerminalDashboard() {
               <p className="font-semibold text-zinc-200">2. Telegram Alerts</p>
               <p className="mt-1">
                 Status:{" "}
-                <span className={meta.telegramConfigured ? "text-emerald-400" : "text-zinc-400"}>
-                  {meta.telegramConfigured ? "Active" : "Optional (set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID)"}
+                <span
+                  className={
+                    meta.telegramConfigured
+                      ? "text-emerald-400"
+                      : "text-zinc-400"
+                  }
+                >
+                  {meta.telegramConfigured
+                    ? "Active"
+                    : "Optional (set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID)"}
                 </span>
               </p>
               {process.env.NODE_ENV !== "production" && (
@@ -672,21 +776,40 @@ export function TerminalDashboard() {
                     disabled={testingWebhook}
                     className="mt-2 inline-flex min-h-7 items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-60"
                   >
-                    {testingWebhook ? "Testing..." : "Send Test Webhook + Telegram"}
+                    {testingWebhook
+                      ? "Testing..."
+                      : "Send Test Webhook + Telegram"}
                   </button>
                   {testNotice && (
-                    <p className="mt-1.5 text-[11px] text-emerald-300">{testNotice}</p>
+                    <p className="mt-1.5 text-[11px] text-emerald-300">
+                      {testNotice}
+                    </p>
                   )}
                 </>
               )}
             </div>
             <div>
-              <p className="font-semibold text-zinc-200">3. Referral Monetization</p>
+              <p className="font-semibold text-zinc-200">
+                3. Referral Monetization
+              </p>
               <p className="mt-1">
-                Set <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">NEXT_PUBLIC_AXIOM_REF</code>,{" "}
-                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">NEXT_PUBLIC_PHOTON_REF</code>, or{" "}
-                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">NEXT_PUBLIC_TROJAN_REF</code> in{" "}
-                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">.env.local</code>.
+                Set{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">
+                  NEXT_PUBLIC_AXIOM_REF
+                </code>
+                ,{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">
+                  NEXT_PUBLIC_PHOTON_REF
+                </code>
+                , or{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">
+                  NEXT_PUBLIC_TROJAN_REF
+                </code>{" "}
+                in{" "}
+                <code className="rounded bg-zinc-800 px-1 py-0.5 text-zinc-200">
+                  .env.local
+                </code>
+                .
               </p>
             </div>
           </div>
