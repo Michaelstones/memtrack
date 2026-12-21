@@ -2,13 +2,18 @@ import { after, NextRequest, NextResponse } from "next/server";
 import {
   buildTokenInput,
   evaluateAlertEligibility,
+  extractHeliusAccountAddresses,
   extractHeliusCandidates,
   fetchBestSolanaPairs,
+  sendTelegramWalletLaunchAlert,
   sendTelegramTokenAlert,
   type HeliusWebhookEvent,
 } from "../../../../utils/solana-intel";
 import {
   getTokensByAddresses,
+  claimTelegramWalletLaunchDelivery,
+  findTelegramWalletMonitorOwners,
+  releaseTelegramWalletLaunchDelivery,
   upsertTokens,
   type UpsertTokenInput,
 } from "../../../../utils/store";
@@ -27,7 +32,11 @@ function sleep(ms: number): Promise<void> {
 
 async function processMints(
   candidates: Map<string, number>,
-  allowAlert: boolean
+  allowAlert: boolean,
+  walletLaunchRecipients: Map<
+    string,
+    Array<{ chatId: string; walletAddress: string; signature: string }>
+  > = new Map(),
 ): Promise<{
   storage: "mysql" | "local";
   matched: number;
@@ -58,6 +67,32 @@ async function processMints(
   const pendingMints: string[] = [];
 
   for (const token of toUpsert) {
+    if (allowAlert) {
+      for (const recipient of walletLaunchRecipients.get(token.address) ?? []) {
+        const claimed = await claimTelegramWalletLaunchDelivery(
+          recipient.chatId,
+          recipient.signature,
+          token.address,
+        );
+        if (!claimed) continue;
+
+        try {
+          await sendTelegramWalletLaunchAlert(
+            recipient.chatId,
+            recipient.walletAddress,
+            token,
+          );
+        } catch (error) {
+          await releaseTelegramWalletLaunchDelivery(
+            recipient.chatId,
+            recipient.signature,
+            token.address,
+          );
+          console.error("Could not send tracked deployer alert", error);
+        }
+      }
+    }
+
     const existing = existingMap.get(token.address);
     const alreadyAlerted = (existing?.alertsSent ?? 0) > 0;
     if (alreadyAlerted) continue;
@@ -113,10 +148,36 @@ export async function POST(req: NextRequest) {
   }
 
   const candidates = new Map<string, number>();
+  const walletLaunchRecipients = new Map<
+    string,
+    Array<{ chatId: string; walletAddress: string; signature: string }>
+  >();
   for (const event of events) {
-    for (const { mint, timestampMs } of extractHeliusCandidates(event, true)) {
+    const eventCandidates = extractHeliusCandidates(event, true);
+    for (const { mint, timestampMs } of eventCandidates) {
       if (!candidates.has(mint)) {
         candidates.set(mint, timestampMs);
+      }
+    }
+
+    if (
+      event.type === "TOKEN_MINT" &&
+      event.signature &&
+      eventCandidates.length > 0
+    ) {
+      const owners = await findTelegramWalletMonitorOwners(
+        extractHeliusAccountAddresses(event),
+      );
+      for (const { mint } of eventCandidates) {
+        const recipients = walletLaunchRecipients.get(mint) ?? [];
+        for (const owner of owners) {
+          recipients.push({
+            chatId: owner.chatId,
+            walletAddress: owner.walletAddress,
+            signature: event.signature,
+          });
+        }
+        if (recipients.length > 0) walletLaunchRecipients.set(mint, recipients);
       }
     }
   }
@@ -132,7 +193,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = await processMints(candidates, true);
+    const result = await processMints(candidates, true, walletLaunchRecipients);
 
     // For brand-new Pump.fun mints whose DEXScreener pool isn't live yet at T+0s,
     // re-check after returning 200 OK so Helius never times out and alerts fire once ready.

@@ -7,6 +7,7 @@ import {
   json,
   timestamp,
   boolean,
+  primaryKey,
 } from "drizzle-orm/mysql-core";
 
 export const memeTokens = mysqlTable("meme_tokens", {
@@ -41,3 +42,61 @@ export const telegramSubscribers = mysqlTable("telegram_subscribers", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
 });
+
+export const telegramPremiumSubscriptions = mysqlTable(
+  "telegram_premium_subscriptions",
+  {
+    chatId: varchar("chat_id", { length: 32 }).primaryKey(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+    chargeId: varchar("charge_id", { length: 128 }).notNull(),
+    isCancelled: boolean("is_cancelled").notNull().default(false),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+);
+
+export const telegramStarPayments = mysqlTable("telegram_star_payments", {
+  chargeId: varchar("charge_id", { length: 128 }).primaryKey(),
+  chatId: varchar("chat_id", { length: 32 }).notNull(),
+  amount: int("amount").notNull(),
+  invoicePayload: varchar("invoice_payload", { length: 128 }).notNull(),
+  subscriptionExpiresAt: bigint("subscription_expires_at", {
+    mode: "number",
+  }).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const telegramAlertPreferences = mysqlTable(
+  "telegram_alert_preferences",
+  {
+    chatId: varchar("chat_id", { length: 32 }).primaryKey(),
+    profile: varchar("profile", { length: 16 }).notNull().default("balanced"),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+);
+
+export const telegramWalletMonitors = mysqlTable(
+  "telegram_wallet_monitors",
+  {
+    chatId: varchar("chat_id", { length: 32 }).notNull(),
+    walletAddress: varchar("wallet_address", { length: 64 }).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.chatId, table.walletAddress] }),
+  }),
+);
+
+export const telegramWalletLaunchDeliveries = mysqlTable(
+  "telegram_wallet_launch_deliveries",
+  {
+    chatId: varchar("chat_id", { length: 32 }).notNull(),
+    signature: varchar("signature", { length: 128 }).notNull(),
+    mintAddress: varchar("mint_address", { length: 64 }).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      columns: [table.chatId, table.signature, table.mintAddress],
+    }),
+  }),
+);

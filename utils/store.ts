@@ -1,10 +1,22 @@
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, gt, inArray } from "drizzle-orm";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { RiskLevel, Token } from "../type/token.type";
-import { ensureMysqlSchema, getDb, isMysqlConfigured } from "./db";
-import { memeTokens, telegramSubscribers } from "./schema";
+import {
+  ensureMysqlSchema,
+  getDb,
+  getPool,
+  isMysqlConfigured,
+} from "./db";
+import {
+  memeTokens,
+  telegramAlertPreferences,
+  telegramPremiumSubscriptions,
+  telegramSubscribers,
+  telegramWalletLaunchDeliveries,
+  telegramWalletMonitors,
+} from "./schema";
 
 const LOCAL_DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), "memtrack-data")
@@ -12,6 +24,19 @@ const LOCAL_DATA_DIR = process.env.VERCEL
 const LOCAL_DATA_FILE = path.join(LOCAL_DATA_DIR, "tokens.json");
 const MAX_LOCAL_TOKENS = 250;
 const LOCAL_SUBSCRIBERS_FILE = path.join(LOCAL_DATA_DIR, "telegram-subscribers.json");
+const LOCAL_PREMIUM_FILE = path.join(LOCAL_DATA_DIR, "telegram-premium.json");
+const LOCAL_ALERT_PREFERENCES_FILE = path.join(
+  LOCAL_DATA_DIR,
+  "telegram-alert-preferences.json",
+);
+const LOCAL_WALLET_MONITORS_FILE = path.join(
+  LOCAL_DATA_DIR,
+  "telegram-wallet-monitors.json",
+);
+const LOCAL_WALLET_DELIVERIES_FILE = path.join(
+  LOCAL_DATA_DIR,
+  "telegram-wallet-deliveries.json",
+);
 
 export type UpsertTokenInput = Omit<Token, "id" | "alertsSent" | "createdAt" | "updatedAt"> & {
   alertsSentDelta?: number;
@@ -28,6 +53,40 @@ export interface TokenListQuery {
 interface LocalTelegramSubscriber {
   chatId: string;
   isActive: boolean;
+}
+
+export type TelegramAlertProfile = "balanced" | "early" | "conservative";
+
+export interface TelegramSubscriberSettings {
+  chatId: string;
+  profile: TelegramAlertProfile;
+  premiumExpiresAt: number | null;
+  premiumActive: boolean;
+}
+
+export interface TelegramPremiumStatus {
+  expiresAt: number;
+  chargeId: string;
+  isCancelled: boolean;
+}
+
+export interface TelegramStarPayment {
+  chatId: string;
+  chargeId: string;
+  amount: number;
+  invoicePayload: string;
+  subscriptionExpiresAt: number;
+}
+
+interface LocalWalletMonitor {
+  chatId: string;
+  walletAddress: string;
+}
+
+interface LocalWalletLaunchDelivery {
+  chatId: string;
+  signature: string;
+  mintAddress: string;
 }
 
 function normalizeRiskLevel(value: string): RiskLevel {
@@ -393,4 +452,444 @@ export async function getTelegramSubscriberChatIds(): Promise<string[]> {
   return subscribers
     .filter((subscriber) => subscriber.isActive)
     .map((subscriber) => subscriber.chatId);
+}
+
+function normalizeAlertProfile(value: string | null | undefined): TelegramAlertProfile {
+  if (value === "early" || value === "conservative") return value;
+  return "balanced";
+}
+
+async function readLocalJson<T>(filePath: string, defaultValue: T): Promise<T> {
+  try {
+    return JSON.parse(await readFile(filePath, "utf8")) as T;
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return defaultValue;
+    }
+    throw error;
+  }
+}
+
+async function writeLocalJson(filePath: string, value: unknown): Promise<void> {
+  await mkdir(LOCAL_DATA_DIR, { recursive: true });
+  await writeFile(filePath, JSON.stringify(value, null, 2), "utf8");
+}
+
+export async function getTelegramPremiumStatus(
+  chatId: string,
+): Promise<TelegramPremiumStatus | null> {
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    const [row] = await db
+      .select({
+        expiresAt: telegramPremiumSubscriptions.expiresAt,
+        chargeId: telegramPremiumSubscriptions.chargeId,
+        isCancelled: telegramPremiumSubscriptions.isCancelled,
+      })
+      .from(telegramPremiumSubscriptions)
+      .where(eq(telegramPremiumSubscriptions.chatId, chatId))
+      .limit(1);
+    return row ?? null;
+  }
+
+  const statuses = await readLocalJson<Record<string, TelegramPremiumStatus>>(
+    LOCAL_PREMIUM_FILE,
+    {},
+  );
+  return statuses[chatId] ?? null;
+}
+
+export async function hasActiveTelegramPremium(chatId: string): Promise<boolean> {
+  const status = await getTelegramPremiumStatus(chatId);
+  return Boolean(status && status.expiresAt > Math.floor(Date.now() / 1000));
+}
+
+export async function recordTelegramStarPayment(
+  payment: TelegramStarPayment,
+): Promise<boolean> {
+  if (isMysqlConfigured()) {
+    const pool = getPool()!;
+    await ensureMysqlSchema();
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [insertResult] = await connection.execute(
+        `INSERT IGNORE INTO telegram_star_payments
+          (charge_id, chat_id, amount, invoice_payload, subscription_expires_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [
+          payment.chargeId,
+          payment.chatId,
+          payment.amount,
+          payment.invoicePayload,
+          payment.subscriptionExpiresAt,
+        ],
+      );
+      if (!("affectedRows" in insertResult) || insertResult.affectedRows !== 1) {
+        await connection.rollback();
+        return false;
+      }
+
+      await connection.execute(
+        `INSERT INTO telegram_premium_subscriptions
+          (chat_id, expires_at, charge_id, is_cancelled)
+         VALUES (?, ?, ?, FALSE)
+         ON DUPLICATE KEY UPDATE
+          expires_at = GREATEST(expires_at, VALUES(expires_at)),
+          charge_id = VALUES(charge_id),
+          is_cancelled = FALSE`,
+        [payment.chatId, payment.subscriptionExpiresAt, payment.chargeId],
+      );
+      await connection.commit();
+      return true;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("DATABASE_URL is required for Telegram Stars payments in production");
+  }
+
+  const payments = await readLocalJson<TelegramStarPayment[]>(
+    path.join(LOCAL_DATA_DIR, "telegram-star-payments.json"),
+    [],
+  );
+  if (payments.some((saved) => saved.chargeId === payment.chargeId)) return false;
+  payments.push(payment);
+  await writeLocalJson(
+    path.join(LOCAL_DATA_DIR, "telegram-star-payments.json"),
+    payments,
+  );
+  const statuses = await readLocalJson<Record<string, TelegramPremiumStatus>>(
+    LOCAL_PREMIUM_FILE,
+    {},
+  );
+  const existing = statuses[payment.chatId];
+  statuses[payment.chatId] = {
+    expiresAt: Math.max(existing?.expiresAt ?? 0, payment.subscriptionExpiresAt),
+    chargeId: payment.chargeId,
+    isCancelled: false,
+  };
+  await writeLocalJson(LOCAL_PREMIUM_FILE, statuses);
+  return true;
+}
+
+export async function setTelegramSubscriptionCancelled(
+  chatId: string,
+  isCancelled: boolean,
+): Promise<void> {
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    await db
+      .update(telegramPremiumSubscriptions)
+      .set({ isCancelled })
+      .where(eq(telegramPremiumSubscriptions.chatId, chatId));
+    return;
+  }
+
+  const statuses = await readLocalJson<Record<string, TelegramPremiumStatus>>(
+    LOCAL_PREMIUM_FILE,
+    {},
+  );
+  const status = statuses[chatId];
+  if (!status) throw new Error("No Telegram Premium subscription exists");
+  status.isCancelled = isCancelled;
+  await writeLocalJson(LOCAL_PREMIUM_FILE, statuses);
+}
+
+export async function getTelegramSubscriberSettings(): Promise<
+  TelegramSubscriberSettings[]
+> {
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    const rows = await db
+      .select({
+        chatId: telegramSubscribers.chatId,
+        profile: telegramAlertPreferences.profile,
+        premiumExpiresAt: telegramPremiumSubscriptions.expiresAt,
+      })
+      .from(telegramSubscribers)
+      .leftJoin(
+        telegramAlertPreferences,
+        eq(telegramAlertPreferences.chatId, telegramSubscribers.chatId),
+      )
+      .leftJoin(
+        telegramPremiumSubscriptions,
+        eq(telegramPremiumSubscriptions.chatId, telegramSubscribers.chatId),
+      )
+      .where(eq(telegramSubscribers.isActive, true));
+
+    const now = Math.floor(Date.now() / 1000);
+    return rows.map((row) => ({
+      chatId: row.chatId,
+      profile: normalizeAlertProfile(row.profile),
+      premiumExpiresAt: row.premiumExpiresAt,
+      premiumActive: Boolean(row.premiumExpiresAt && row.premiumExpiresAt > now),
+    }));
+  }
+
+  const [subscribers, profiles, statuses] = await Promise.all([
+    readLocalTelegramSubscribers(),
+    readLocalJson<Record<string, string>>(LOCAL_ALERT_PREFERENCES_FILE, {}),
+    readLocalJson<Record<string, TelegramPremiumStatus>>(LOCAL_PREMIUM_FILE, {}),
+  ]);
+  const now = Math.floor(Date.now() / 1000);
+  return subscribers
+    .filter((subscriber) => subscriber.isActive)
+    .map((subscriber) => {
+      const premiumExpiresAt = statuses[subscriber.chatId]?.expiresAt ?? null;
+      return {
+        chatId: subscriber.chatId,
+        profile: normalizeAlertProfile(profiles[subscriber.chatId]),
+        premiumExpiresAt,
+        premiumActive: Boolean(premiumExpiresAt && premiumExpiresAt > now),
+      };
+    });
+}
+
+export async function setTelegramAlertProfile(
+  chatId: string,
+  profile: TelegramAlertProfile,
+): Promise<void> {
+  if (!await hasActiveTelegramPremium(chatId)) {
+    throw new Error("Premium is required to customize alert profiles");
+  }
+
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    await db
+      .insert(telegramAlertPreferences)
+      .values({ chatId, profile })
+      .onDuplicateKeyUpdate({ set: { profile } });
+    return;
+  }
+
+  const profiles = await readLocalJson<Record<string, string>>(
+    LOCAL_ALERT_PREFERENCES_FILE,
+    {},
+  );
+  profiles[chatId] = profile;
+  await writeLocalJson(LOCAL_ALERT_PREFERENCES_FILE, profiles);
+}
+
+export async function listTelegramWalletMonitors(
+  chatId: string,
+): Promise<string[]> {
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    const rows = await db
+      .select({ address: telegramWalletMonitors.walletAddress })
+      .from(telegramWalletMonitors)
+      .where(eq(telegramWalletMonitors.chatId, chatId));
+    return rows.map((row) => row.address);
+  }
+
+  const monitors = await readLocalJson<LocalWalletMonitor[]>(
+    LOCAL_WALLET_MONITORS_FILE,
+    [],
+  );
+  return monitors
+    .filter((monitor) => monitor.chatId === chatId)
+    .map((monitor) => monitor.walletAddress);
+}
+
+export async function addTelegramWalletMonitor(
+  chatId: string,
+  walletAddress: string,
+): Promise<void> {
+  if (!await hasActiveTelegramPremium(chatId)) {
+    throw new Error("Premium is required to monitor wallets");
+  }
+
+  const current = await listTelegramWalletMonitors(chatId);
+  if (current.includes(walletAddress)) return;
+  if (current.length >= 5) throw new Error("You can monitor up to five wallets");
+
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    await db.insert(telegramWalletMonitors).values({ chatId, walletAddress });
+    return;
+  }
+
+  const monitors = await readLocalJson<LocalWalletMonitor[]>(
+    LOCAL_WALLET_MONITORS_FILE,
+    [],
+  );
+  monitors.push({ chatId, walletAddress });
+  await writeLocalJson(LOCAL_WALLET_MONITORS_FILE, monitors);
+}
+
+export async function removeTelegramWalletMonitor(
+  chatId: string,
+  walletAddress: string,
+): Promise<void> {
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    await db
+      .delete(telegramWalletMonitors)
+      .where(
+        and(
+          eq(telegramWalletMonitors.chatId, chatId),
+          eq(telegramWalletMonitors.walletAddress, walletAddress),
+        ),
+      );
+    return;
+  }
+
+  const monitors = await readLocalJson<LocalWalletMonitor[]>(
+    LOCAL_WALLET_MONITORS_FILE,
+    [],
+  );
+  await writeLocalJson(
+    LOCAL_WALLET_MONITORS_FILE,
+    monitors.filter(
+      (monitor) =>
+        monitor.chatId !== chatId || monitor.walletAddress !== walletAddress,
+    ),
+  );
+}
+
+export async function findTelegramWalletMonitorOwners(
+  walletAddresses: string[],
+): Promise<Array<{ chatId: string; walletAddress: string }>> {
+  const unique = Array.from(new Set(walletAddresses));
+  if (unique.length === 0) return [];
+
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    const rows = await db
+      .select({
+        chatId: telegramWalletMonitors.chatId,
+        walletAddress: telegramWalletMonitors.walletAddress,
+      })
+      .from(telegramWalletMonitors)
+      .innerJoin(
+        telegramSubscribers,
+        eq(telegramSubscribers.chatId, telegramWalletMonitors.chatId),
+      )
+      .innerJoin(
+        telegramPremiumSubscriptions,
+        eq(
+          telegramPremiumSubscriptions.chatId,
+          telegramWalletMonitors.chatId,
+        ),
+      )
+      .where(
+        and(
+          eq(telegramSubscribers.isActive, true),
+          gt(telegramPremiumSubscriptions.expiresAt, Math.floor(Date.now() / 1000)),
+          inArray(telegramWalletMonitors.walletAddress, unique),
+        ),
+      );
+    return rows;
+  }
+
+  const [monitors, subscribers, statuses] = await Promise.all([
+    readLocalJson<LocalWalletMonitor[]>(LOCAL_WALLET_MONITORS_FILE, []),
+    readLocalTelegramSubscribers(),
+    readLocalJson<Record<string, TelegramPremiumStatus>>(LOCAL_PREMIUM_FILE, {}),
+  ]);
+  const activeChatIds = new Set(
+    subscribers
+      .filter(
+        (subscriber) =>
+          subscriber.isActive &&
+          (statuses[subscriber.chatId]?.expiresAt ?? 0) >
+            Math.floor(Date.now() / 1000),
+      )
+      .map((subscriber) => subscriber.chatId),
+  );
+  const wanted = new Set(unique);
+  return monitors.filter(
+    (monitor) =>
+      activeChatIds.has(monitor.chatId) && wanted.has(monitor.walletAddress),
+  );
+}
+
+export async function claimTelegramWalletLaunchDelivery(
+  chatId: string,
+  signature: string,
+  mintAddress: string,
+): Promise<boolean> {
+  if (isMysqlConfigured()) {
+    const pool = getPool()!;
+    await ensureMysqlSchema();
+    const [result] = await pool.execute(
+      `INSERT IGNORE INTO telegram_wallet_launch_deliveries
+        (chat_id, signature, mint_address)
+       VALUES (?, ?, ?)`,
+      [chatId, signature, mintAddress],
+    );
+    return "affectedRows" in result && result.affectedRows === 1;
+  }
+
+  const deliveries = await readLocalJson<LocalWalletLaunchDelivery[]>(
+    LOCAL_WALLET_DELIVERIES_FILE,
+    [],
+  );
+  if (
+    deliveries.some(
+      (delivery) =>
+        delivery.chatId === chatId &&
+        delivery.signature === signature &&
+        delivery.mintAddress === mintAddress,
+    )
+  ) {
+    return false;
+  }
+  deliveries.push({ chatId, signature, mintAddress });
+  await writeLocalJson(LOCAL_WALLET_DELIVERIES_FILE, deliveries);
+  return true;
+}
+
+export async function releaseTelegramWalletLaunchDelivery(
+  chatId: string,
+  signature: string,
+  mintAddress: string,
+): Promise<void> {
+  if (isMysqlConfigured()) {
+    const db = getDb()!;
+    await ensureMysqlSchema();
+    await db
+      .delete(telegramWalletLaunchDeliveries)
+      .where(
+        and(
+          eq(telegramWalletLaunchDeliveries.chatId, chatId),
+          eq(telegramWalletLaunchDeliveries.signature, signature),
+          eq(telegramWalletLaunchDeliveries.mintAddress, mintAddress),
+        ),
+      );
+    return;
+  }
+
+  const deliveries = await readLocalJson<LocalWalletLaunchDelivery[]>(
+    LOCAL_WALLET_DELIVERIES_FILE,
+    [],
+  );
+  await writeLocalJson(
+    LOCAL_WALLET_DELIVERIES_FILE,
+    deliveries.filter(
+      (delivery) =>
+        delivery.chatId !== chatId ||
+        delivery.signature !== signature ||
+        delivery.mintAddress !== mintAddress,
+    ),
+  );
 }

@@ -38,13 +38,47 @@ if (!botToken || !webhookSecret || !webhookUrl) {
           body: new URLSearchParams({
             url: parsedUrl.href,
             secret_token: webhookSecret,
-            allowed_updates: JSON.stringify(["message"]),
+            allowed_updates: JSON.stringify([
+              "message",
+              "callback_query",
+              "pre_checkout_query",
+            ]),
           }),
         },
       );
       const result = await response.json();
       if (!response.ok || result?.ok !== true) {
         throw new Error(`Telegram rejected setWebhook (${response.status})`);
+      }
+      const commandsResponse = await fetch(
+        `https://api.telegram.org/bot${botToken}/setMyCommands`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            commands: [
+              { command: "start", description: "Open the MemecoinWatcher menu" },
+              { command: "menu", description: "Show the main menu" },
+              { command: "help", description: "Show bot commands and limits" },
+              { command: "alerts", description: "Manage launch-alert filters" },
+              { command: "watch", description: "Monitor a deployer wallet" },
+              { command: "wallets", description: "List monitored wallets" },
+              { command: "unwatch", description: "Stop monitoring a wallet" },
+              { command: "latest", description: "Show recent launches" },
+              { command: "premium", description: "View Premium membership" },
+              { command: "cancel", description: "Cancel Premium renewal" },
+              { command: "terms", description: "Read subscription terms" },
+              { command: "paysupport", description: "Get payment support" },
+              { command: "stop", description: "Pause all Telegram alerts" },
+            ],
+          }),
+        },
+      );
+      const commandsResult = await commandsResponse.json();
+      if (!commandsResponse.ok || commandsResult?.ok !== true) {
+        throw new Error(
+          `Telegram rejected setMyCommands (${commandsResponse.status})`,
+        );
       }
       console.log(`Telegram webhook configured: ${parsedUrl.href}`);
     } catch (error) {

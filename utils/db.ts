@@ -107,6 +107,53 @@ export async function ensureMysqlSchema(): Promise<void> {
           ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
         `)
       )
+      .then(() =>
+        Promise.all([
+          pool.query(`
+            CREATE TABLE IF NOT EXISTS telegram_premium_subscriptions (
+              chat_id VARCHAR(32) PRIMARY KEY,
+              expires_at BIGINT NOT NULL,
+              charge_id VARCHAR(128) NOT NULL,
+              is_cancelled BOOLEAN NOT NULL DEFAULT FALSE,
+              updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+          `),
+          pool.query(`
+            CREATE TABLE IF NOT EXISTS telegram_star_payments (
+              charge_id VARCHAR(128) PRIMARY KEY,
+              chat_id VARCHAR(32) NOT NULL,
+              amount INT NOT NULL,
+              invoice_payload VARCHAR(128) NOT NULL,
+              subscription_expires_at BIGINT NOT NULL,
+              created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+          `),
+          pool.query(`
+            CREATE TABLE IF NOT EXISTS telegram_alert_preferences (
+              chat_id VARCHAR(32) PRIMARY KEY,
+              profile VARCHAR(16) NOT NULL DEFAULT 'balanced',
+              updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+          `),
+          pool.query(`
+            CREATE TABLE IF NOT EXISTS telegram_wallet_monitors (
+              chat_id VARCHAR(32) NOT NULL,
+              wallet_address VARCHAR(64) NOT NULL,
+              created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (chat_id, wallet_address)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+          `),
+          pool.query(`
+            CREATE TABLE IF NOT EXISTS telegram_wallet_launch_deliveries (
+              chat_id VARCHAR(32) NOT NULL,
+              signature VARCHAR(128) NOT NULL,
+              mint_address VARCHAR(64) NOT NULL,
+              created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (chat_id, signature, mint_address)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+          `),
+        ])
+      )
       .then(() => undefined)
       .catch((err) => {
         globalForDb.__memtrackSchemaReady = undefined;

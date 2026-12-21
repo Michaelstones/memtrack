@@ -1,10 +1,11 @@
 import type { RiskLevel } from "../type/token.type";
 import { getQuickTradeLinks } from "./referrals";
 import {
-  getTelegramSubscriberChatIds,
+  getTelegramSubscriberSettings,
   type UpsertTokenInput,
 } from "./store";
 import { sendTelegramMessage } from "./telegram";
+import { ALERT_PROFILES, escapeTelegramHtml } from "./telegram-bot";
 
 export const PUMP_FUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 export const PUMP_SWAP_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
@@ -61,13 +62,18 @@ export interface HeliusWebhookEvent {
   type?: string;
   source?: string;
   signature?: string;
+  feePayer?: string;
   timestamp?: number;
   accountData?: Array<{
     account?: string;
     mint?: string;
     tokenBalanceChanges?: Array<{ mint?: string }>;
   }>;
-  tokenTransfers?: Array<{ mint?: string }>;
+  tokenTransfers?: Array<{
+    mint?: string;
+    fromUserAccount?: string;
+    toUserAccount?: string;
+  }>;
   instructions?: Array<{
     programId?: string;
     accounts?: string[];
@@ -171,6 +177,25 @@ export function extractHeliusMints(
   requirePumpProgram = true
 ): string[] {
   return extractHeliusCandidates(event, requirePumpProgram).map((c) => c.mint);
+}
+
+export function extractHeliusAccountAddresses(
+  event: HeliusWebhookEvent,
+): string[] {
+  const accounts = new Set<string>();
+  if (event.feePayer) accounts.add(event.feePayer);
+  for (const account of event.accountData ?? []) {
+    if (account.account) accounts.add(account.account);
+  }
+  for (const key of event.transaction?.message?.accountKeys ?? []) {
+    const address = typeof key === "string" ? key : key?.pubkey;
+    if (address) accounts.add(address);
+  }
+  for (const transfer of event.tokenTransfers ?? []) {
+    if (transfer.fromUserAccount) accounts.add(transfer.fromUserAccount);
+    if (transfer.toUserAccount) accounts.add(transfer.toUserAccount);
+  }
+  return Array.from(accounts);
 }
 
 /**
@@ -489,6 +514,19 @@ function escapeHtml(value: string): string {
     .replaceAll(">", "&gt;");
 }
 
+function escapeTelegramHref(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return url
+      .toString()
+      .replaceAll("&", "&amp;")
+      .replaceAll('"', "&quot;");
+  } catch {
+    return null;
+  }
+}
+
 export function isTelegramConfigured(): boolean {
   return Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim());
 }
@@ -519,7 +557,11 @@ export async function sendTelegramTokenAlert(
   const links = getQuickTradeLinks(token.address, token.dexscreenerUrl);
   const linkRow = links
     .slice(0, 4)
-    .map((l) => `<a href="${l.href}">${escapeHtml(l.label)}</a>`)
+    .map((link) => {
+      const href = escapeTelegramHref(link.href);
+      return href ? `<a href="${href}">${escapeHtml(link.label)}</a>` : null;
+    })
+    .filter((link): link is string => link !== null)
     .join(" · ");
 
   const flagsText =
@@ -527,22 +569,50 @@ export async function sendTelegramTokenAlert(
       ? `\n⚠️ Flags: ${escapeHtml(token.riskFlags.join(", "))}`
       : "";
 
-  const liqDisplay =
-    token.dexId === "pumpfun" && token.liquidityUsd === 0
-      ? "Bonding Curve"
-      : `$${Math.round(token.liquidityUsd).toLocaleString("en-US")}`;
+  const marketCapDisplay =
+    token.marketCap > 0
+      ? `$${Math.round(token.marketCap).toLocaleString("en-US")}`
+      : "Not indexed";
+  const liquidityDisplay = token.pairAddress
+    ? `$${Math.round(token.liquidityUsd).toLocaleString("en-US")}`
+    : "No DEX pool";
+  const priceDisplay =
+    token.priceUsd > 0 ? `$${token.priceUsd.toFixed(6)}` : "Not indexed";
+  const volumeDisplay = token.pairAddress
+    ? `$${Math.round(token.volume24h).toLocaleString("en-US")}`
+    : "Not indexed";
 
   const text = [
     `🚨 <b>${escapeHtml(token.name)}</b> ($${escapeHtml(token.symbol)})`,
     `<code>${escapeHtml(token.address)}</code>`,
-    `💰 MC: <b>$${Math.round(token.marketCap).toLocaleString("en-US")}</b> · Liq: <b>${liqDisplay}</b>`,
-    `💵 Price: $${token.priceUsd.toFixed(6)} · 24h Vol: $${Math.round(token.volume24h).toLocaleString("en-US")}`,
+    `💰 MC: <b>${marketCapDisplay}</b> · Liq: <b>${liquidityDisplay}</b>`,
+    `💵 Price: ${priceDisplay} · 24h Vol: ${volumeDisplay}`,
     `⏱️ Age: ${ageText} · DEX: ${escapeHtml(token.dexId)}`,
     `🛡️ Safety: ${riskBadge}${flagsText}`,
     `🔗 ${linkRow}`,
   ].join("\n");
 
-  const recipients = new Set(await getTelegramSubscriberChatIds());
+  const subscriberSettings = await getTelegramSubscriberSettings();
+  const recipients = new Set(
+    subscriberSettings
+      .filter((subscriber) => {
+        const profile = subscriber.premiumActive
+          ? ALERT_PROFILES[subscriber.profile]
+          : ALERT_PROFILES.early;
+        if (
+          token.marketCap > profile.maxMarketCap ||
+          token.liquidityUsd < profile.minLiquidity
+        ) {
+          return false;
+        }
+        return (
+          subscriber.profile !== "conservative" ||
+          !subscriber.premiumActive ||
+          token.riskLevel === "low"
+        );
+      })
+      .map((subscriber) => subscriber.chatId),
+  );
   const adminChatId = process.env.TELEGRAM_CHAT_ID?.trim();
   if (adminChatId) recipients.add(adminChatId);
   if (recipients.size === 0) return false;
@@ -560,4 +630,28 @@ export async function sendTelegramTokenAlert(
     console.error(`Telegram alert failed for ${failedCount} recipient(s)`);
   }
   return sentCount > 0;
+}
+
+export async function sendTelegramWalletLaunchAlert(
+  chatId: string,
+  walletAddress: string,
+  token: UpsertTokenInput,
+): Promise<void> {
+  const detailsHref =
+    escapeTelegramHref(token.dexscreenerUrl) ??
+    `https://dexscreener.com/solana/${token.address}`;
+  const text = [
+    "🛰️ <b>Tracked deployer launch</b>",
+    `Wallet: <code>${escapeTelegramHtml(walletAddress)}</code>`,
+    `Token: <b>${escapeTelegramHtml(token.name)}</b> ($${escapeTelegramHtml(token.symbol)})`,
+    `<code>${escapeTelegramHtml(token.address)}</code>`,
+    token.marketCap > 0
+      ? `Market cap: <b>$${Math.round(token.marketCap).toLocaleString("en-US")}</b>`
+      : "Market data: not indexed yet",
+    token.riskFlags.length > 0
+      ? `Risk flags: ${escapeTelegramHtml(token.riskFlags.join(", "))}`
+      : `RugCheck: ${token.riskLevel}`,
+    `<a href="${detailsHref}">Open token details</a>`,
+  ].join("\n");
+  await sendTelegramMessage(chatId, text, "HTML");
 }
